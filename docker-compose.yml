@@ -1,0 +1,168 @@
+services:
+  # Databases
+  timescaledb:
+    image: timescale/timescaledb:2.12.0-pg14
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: loglens
+    volumes:
+      - timescale-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ruleguard
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Temporal dependencies
+  temporal-postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_PASSWORD: temporal
+      POSTGRES_USER: temporal
+      POSTGRES_DB: temporal
+    volumes:
+      - temporal-pg-data:/var/lib/postgresql/data
+
+  temporal:
+    image: temporalio/auto-setup:1.22.0
+    environment:
+      DB: postgresql
+      DB_PORT: 5432
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: temporal
+      POSTGRES_SEEDS: temporal-postgres
+    depends_on:
+      - temporal-postgres
+    ports:
+      - "7233:7233"
+
+  temporal-ui:
+    image: temporalio/ui:2.21.0
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+    ports:
+      - "8088:8080"
+    depends_on:
+      - temporal
+
+  # Our Services
+  loglens:
+    build: ./services/loglens
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_URL: ${TIMESCALE_URL}
+      REDIS_ADDR: redis:6379
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          memory: 512M
+
+  playwright:
+    build: ./services/playwright
+    ports:
+      - "8082:8082"
+    environment:
+      TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+    volumes:
+      - ./playbooks:/playbooks
+    depends_on:
+      - temporal
+
+  playwright-worker:
+    build: ./services/playwright
+    command: python -m worker.start_worker
+    environment:
+      TEMPORAL_ADDRESS: ${TEMPORAL_ADDRESS}
+      SLACK_BOT_TOKEN: ${SLACK_BOT_TOKEN}
+    depends_on:
+      - temporal
+    deploy:
+      replicas: 2
+
+  # rule-rot:
+#   build: ./services/rule-rot
+#   ports:
+#     - "8083:8083"
+#   environment:
+#     DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/ruleguard?sslmode=disable
+#   depends_on:
+#     postgres:
+#       condition: service_healthy
+
+  ghostidentity:
+    build: ./services/ghostidentity
+    ports:
+      - "8084:8084"
+    environment:
+      AWS_REGION: ${AWS_REGION}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+    depends_on:
+      - dynamodb-local
+
+  dynamodb-local:
+    image: amazon/dynamodb-local
+    ports:
+      - "8000:8000"
+    command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data"
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+
+  # Frontends
+  angular-dashboard:
+    build: ./web/angular-dashboard
+    ports:
+      - "4200:80"
+    depends_on:
+      - loglens
+      - playwright
+      - ghostidentity
+
+  react-analytics:
+    build: ./web/react-analytics
+    ports:
+      - "3000:80"
+    depends_on:
+      - loglens
+      - ghostidentity
+
+volumes:
+  timescale-data:
+  postgres-data:
+  redis-data:
+  temporal-pg-data:
+  dynamodb-data:

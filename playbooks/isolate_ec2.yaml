@@ -1,0 +1,15 @@
+name: isolate_ec2
+steps:
+  - id: approval
+    type: http
+    url: https://slack.com/api/chat.postMessage
+    method: POST
+    requires_approval: true
+    slack_channel: "#security"
+    message: "Isolate EC2 instance?"
+    timeout_minutes: 2
+  - id: isolate
+    type: lambda
+    function: isolate-ec2-function
+    payload:
+      instance_id: "{{ instance_id }}"
