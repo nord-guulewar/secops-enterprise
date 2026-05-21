@@ -119,6 +119,69 @@ func ingestHandler(c *gin.Context) {
 	c.JSON(202, gin.H{"status": "accepted"})
 }
 
+type complianceResult struct {
+	Standard string `json:"standard"`
+	Passed   bool   `json:"passed"`
+	Detail   string `json:"detail"`
+}
+
+func evaluateLogCompliance(p99 float64, hours string) map[string]complianceResult {
+	compliance := make(map[string]complianceResult)
+
+	compliance["cbn"] = complianceResult{
+		Standard: "CBN Cybersecurity Framework",
+		Passed:   p99 < 5000,
+		Detail: func() string {
+			if p99 < 5000 {
+				return "Log latency within CBN monitoring threshold"
+			}
+			return "Log latency exceeds CBN real-time monitoring requirement (>5000ms)"
+		}(),
+	}
+	compliance["nist"] = complianceResult{
+		Standard: "NIST SP 800-92 (Log Management)",
+		Passed:   p99 < 10000,
+		Detail: func() string {
+			if p99 < 10000 {
+				return "Log pipeline meets NIST timeliness guidelines"
+			}
+			return "Log pipeline latency exceeds NIST recommended threshold (>10000ms)"
+		}(),
+	}
+	compliance["iso27001"] = complianceResult{
+		Standard: "ISO 27001 (A.12.4)",
+		Passed:   p99 < 15000,
+		Detail: func() string {
+			if p99 < 15000 {
+				return "Logging and monitoring within ISO 27001 requirements"
+			}
+			return "Logging latency may impact ISO 27001 event monitoring compliance (>15000ms)"
+		}(),
+	}
+	compliance["pciDss"] = complianceResult{
+		Standard: "PCI-DSS Req 10.4",
+		Passed:   p99 < 5000,
+		Detail: func() string {
+			if p99 < 5000 {
+				return "Audit trail timeliness meets PCI-DSS requirements"
+			}
+			return "Log ingestion delay may violate PCI-DSS time synchronization requirements (>5000ms)"
+		}(),
+	}
+	compliance["ndpr"] = complianceResult{
+		Standard: "NDPR (Nigeria Data Protection)",
+		Passed:   p99 < 10000,
+		Detail: func() string {
+			if p99 < 10000 {
+				return "Data processing monitoring meets NDPR requirements"
+			}
+			return "Monitoring latency may impact NDPR breach detection capability (>10000ms)"
+		}(),
+	}
+
+	return compliance
+}
+
 func dashboardHandler(c *gin.Context) {
 	source := c.Query("source")
 	hours := c.DefaultQuery("hours", "24")
@@ -132,7 +195,84 @@ func dashboardHandler(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"source": source, "p99_latency_ms": p99})
+
+	compliance := evaluateLogCompliance(p99, hours)
+	failedCount := 0
+	for _, v := range compliance {
+		if !v.Passed {
+			failedCount++
+		}
+	}
+
+	c.JSON(200, gin.H{
+		"source":               source,
+		"p99_latency_ms":       p99,
+		"compliance":           compliance,
+		"compliance_summary": gin.H{
+			"total_standards":  len(compliance),
+			"passed":           len(compliance) - failedCount,
+			"failed":           failedCount,
+			"overall_compliant": failedCount == 0,
+		},
+	})
+}
+
+func evaluateAlertCompliance(source string, current float64, threshold float64) map[string]complianceResult {
+	compliance := make(map[string]complianceResult)
+	ratio := current / threshold
+
+	compliance["cbn"] = complianceResult{
+		Standard: "CBN Cybersecurity Framework",
+		Passed:   ratio < 1.5,
+		Detail: func() string {
+			if ratio < 1.5 {
+				return "Alert threshold within CBN acceptable range"
+			}
+			return "Alert significantly exceeds threshold; CBN requires timely incident response"
+		}(),
+	}
+	compliance["nist"] = complianceResult{
+		Standard: "NIST SP 800-61 (Incident Handling)",
+		Passed:   ratio < 2.0,
+		Detail: func() string {
+			if ratio < 2.0 {
+				return "Within NIST incident response parameters"
+			}
+			return "Breach of NIST incident threshold; escalation recommended"
+		}(),
+	}
+	compliance["iso27001"] = complianceResult{
+		Standard: "ISO 27001 (A.16.1)",
+		Passed:   ratio < 2.0,
+		Detail: func() string {
+			if ratio < 2.0 {
+				return "Information security incident within ISO bounds"
+			}
+			return "Security event exceeds ISO incident management threshold"
+		}(),
+	}
+	compliance["pciDss"] = complianceResult{
+		Standard: "PCI-DSS Req 12.10",
+		Passed:   ratio < 1.5,
+		Detail: func() string {
+			if ratio < 1.5 {
+				return "Within PCI-DSS incident response plan parameters"
+			}
+			return "Alert breach requires PCI-DSS incident response activation"
+		}(),
+	}
+	compliance["ndpr"] = complianceResult{
+		Standard: "NDPR (Nigeria Data Protection)",
+		Passed:   ratio < 1.5,
+		Detail: func() string {
+			if ratio < 1.5 {
+				return "Within NDPR monitoring requirements"
+			}
+			return "Alert may indicate NDPR data breach notification trigger"
+		}(),
+	}
+
+	return compliance
 }
 
 func alertsHandler(c *gin.Context) {
@@ -150,7 +290,25 @@ func alertsHandler(c *gin.Context) {
 		var src string
 		var curr, thresh float64
 		rows.Scan(&src, &curr, &thresh)
-		alerts = append(alerts, gin.H{"source": src, "current": curr, "threshold": thresh})
+		compliance := evaluateAlertCompliance(src, curr, thresh)
+		failedCount := 0
+		for _, v := range compliance {
+			if !v.Passed {
+				failedCount++
+			}
+		}
+		alerts = append(alerts, gin.H{
+			"source":    src,
+			"current":   curr,
+			"threshold": thresh,
+			"compliance": compliance,
+			"compliance_summary": gin.H{
+				"total_standards":  len(compliance),
+				"passed":           len(compliance) - failedCount,
+				"failed":           failedCount,
+				"overall_compliant": failedCount == 0,
+			},
+		})
 	}
 	c.JSON(200, alerts)
 }

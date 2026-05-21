@@ -29,6 +29,30 @@ app.use(helmet());
 app.use(cors());
 app.use(express.json());
 
+const COMPLIANCE_THRESHOLDS = {
+  cbn: { maxIdleDays: 90, label: 'CBN Cybersecurity Framework' },
+  nist: { maxIdleDays: 90, label: 'NIST SP 800-53 (AC-2)' },
+  iso27001: { maxIdleDays: 180, label: 'ISO 27001 (A.9.2.5)' },
+  pciDss: { maxIdleDays: 90, label: 'PCI-DSS Req 8.1.4' },
+  ndpr: { maxIdleDays: 90, label: 'NDPR (Nigeria Data Protection)' },
+};
+
+function evaluateCompliance(idleDays, keyStatus) {
+  const compliance = {};
+  for (const [standard, config] of Object.entries(COMPLIANCE_THRESHOLDS)) {
+    const exceeds = idleDays > config.maxIdleDays;
+    const isActive = keyStatus === 'active';
+    compliance[standard] = {
+      standard: config.label,
+      passed: !(exceeds && isActive),
+      detail: exceeds && isActive
+        ? `Key idle ${idleDays}d exceeds ${config.maxIdleDays}d limit`
+        : `Compliant (idle ${idleDays}d, limit ${config.maxIdleDays}d)`,
+    };
+  }
+  return compliance;
+}
+
 // Health check
 app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
@@ -68,10 +92,13 @@ app.post('/api/v1/ghostidentity/scan', async (req, res) => {
             const lastUsed = await iam.getAccessKeyLastUsed({ AccessKeyId: key.AccessKeyId }).promise();
             const lastDate = lastUsed.AccessKeyLastUsed?.LastUsedDate;
             if (lastDate && (Date.now() - lastDate.getTime()) > 90 * 24 * 3600 * 1000) {
+              const idleDays = Math.round((Date.now() - lastDate.getTime()) / (24 * 3600 * 1000));
               ghosts.push({
                 keyId: key.AccessKeyId,
                 userName: user.UserName,
-                lastUsedDays: Math.round((Date.now() - lastDate.getTime()) / (24 * 3600 * 1000))
+                lastUsedDays: idleDays,
+                keyCreatedDate: key.CreateDate ? key.CreateDate.toISOString() : null,
+                compliance: evaluateCompliance(idleDays, 'active'),
               });
             }
           }
@@ -101,7 +128,16 @@ app.get('/api/v1/ghostidentity/identities', async (req, res) => {
       ExpressionAttributeNames: { '#status': 'status' },
       ExpressionAttributeValues: { ':status': 'active' }
     }).promise();
-    res.json(result.Items);
+    const items = result.Items.map(item => {
+      if (!item.compliance && item.lastUsedDays) {
+        item.compliance = evaluateCompliance(item.lastUsedDays, item.status);
+      }
+      if (!item.compliance && item.status === 'active') {
+        item.compliance = evaluateCompliance(91, item.status);
+      }
+      return item;
+    });
+    res.json(items);
   } catch (err) {
     logger.error(err);
     res.status(500).json({ error: 'Database error' });
