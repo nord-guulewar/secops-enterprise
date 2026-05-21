@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -132,7 +133,46 @@ func dashboardHandler(c *gin.Context) {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(200, gin.H{"source": source, "p99_latency_ms": p99})
+
+	// Standards compliance checks for log monitoring
+	compliance := []gin.H{}
+	// CBN: Logs must be retained and monitored; high latency indicates non-compliance
+	cbnPassed := p99 < 5000
+	compliance = append(compliance, gin.H{
+		"standard": "CBN",
+		"passed":   cbnPassed,
+		"checks": []gin.H{
+			{"name": "Log Ingestion Latency < 5s", "passed": cbnPassed, "detail": formatFloat(p99) + " ms"},
+		},
+	})
+	// PCI-DSS Req 10: Log monitoring must be timely
+	pciPassed := p99 < 10000
+	compliance = append(compliance, gin.H{
+		"standard": "PCI-DSS v4.0",
+		"passed":   pciPassed,
+		"checks": []gin.H{
+			{"name": "Log Monitoring Latency (Req 10.4)", "passed": pciPassed, "detail": formatFloat(p99) + " ms"},
+		},
+	})
+	// NIST: Near real-time log analysis
+	nistPassed := p99 < 3000
+	compliance = append(compliance, gin.H{
+		"standard": "NIST SP 800-92",
+		"passed":   nistPassed,
+		"checks": []gin.H{
+			{"name": "Near Real-Time Log Analysis", "passed": nistPassed, "detail": formatFloat(p99) + " ms"},
+		},
+	})
+
+	c.JSON(200, gin.H{
+		"source":         source,
+		"p99_latency_ms": p99,
+		"compliance":     compliance,
+	})
+}
+
+func formatFloat(f float64) string {
+	return fmt.Sprintf("%.2f", f)
 }
 
 func alertsHandler(c *gin.Context) {

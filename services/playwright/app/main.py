@@ -1,10 +1,14 @@
 import hashlib
 import json
+from dataclasses import asdict
+from typing import List
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from temporalio.client import Client
 from app.workflows.runbook import RunbookWorkflow
 from app.storage.s3_repo import load_playbook
+from app.activities.ssl_checker import fetch_certificate_info
 
 app = FastAPI()
 temporal_client = None
@@ -20,9 +24,29 @@ class ExecuteRequest(BaseModel):
     triggered_by: str
     idempotency_key: str = None
 
+class DomainCheckRequest(BaseModel):
+    domains: List[str]
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+# ---- Domain / SSL compliance endpoints ----
+
+@app.post("/api/v1/playwright/check-domains")
+async def check_domains(req: DomainCheckRequest):
+    results = []
+    for domain in req.domains:
+        info = fetch_certificate_info(domain.strip())
+        results.append(asdict(info))
+    return results
+
+@app.get("/api/v1/playwright/check-domain/{domain}")
+async def check_domain(domain: str):
+    info = fetch_certificate_info(domain)
+    return asdict(info)
+
+# ---- Playbook execution endpoints ----
 
 @app.post("/api/v1/playwright/execute")
 async def execute(req: ExecuteRequest):

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
 import GhostList from './components/GhostList';
+import DomainCompliance from './components/DomainCompliance';
 import { Line } from 'react-chartjs-2';
 import 'bootstrap/dist/css/bootstrap.min.css';
 
@@ -29,6 +30,11 @@ function App() {
         </div>
         <div className="col-md-6">
           <GhostList />
+        </div>
+      </div>
+      <div className="row mt-3">
+        <div className="col-12">
+          <DomainCompliance />
         </div>
       </div>
     </div>

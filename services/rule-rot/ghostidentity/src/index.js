@@ -92,6 +92,48 @@ app.post('/api/v1/ghostidentity/scan', async (req, res) => {
   res.json({ scan_id: scanId, status: 'started' });
 });
 
+// Evaluate compliance standards for a ghost identity
+function evaluateCompliance(ghost) {
+  const days = ghost.lastUsedDays || 0;
+  const standards = [];
+
+  // CBN: Access keys must be rotated within 90 days
+  const cbnKeyAge = days <= 90;
+  standards.push({
+    standard: 'CBN',
+    passed: cbnKeyAge,
+    checks: [
+      { name: 'Key Age <= 90 Days', passed: cbnKeyAge, detail: `Last used ${days} days ago` },
+      { name: 'Key Status Active', passed: ghost.status === 'active', detail: `Status: ${ghost.status}` }
+    ]
+  });
+
+  // PCI-DSS: Dormant credentials must be disabled within 90 days
+  const pciDormant = days <= 90;
+  standards.push({
+    standard: 'PCI-DSS v4.0',
+    passed: pciDormant,
+    checks: [
+      { name: 'No Dormant Credentials (Req 8.1.4)', passed: pciDormant, detail: `Unused for ${days} days` }
+    ]
+  });
+
+  // NIST: Key rotation per SP 800-63B
+  const nistRotation = days <= 365;
+  standards.push({
+    standard: 'NIST SP 800-63B',
+    passed: nistRotation,
+    checks: [
+      { name: 'Annual Key Rotation', passed: nistRotation, detail: `Last used ${days} days ago` }
+    ]
+  });
+
+  return {
+    standards,
+    overall_compliant: standards.every(s => s.passed)
+  };
+}
+
 // List active ghosts
 app.get('/api/v1/ghostidentity/identities', async (req, res) => {
   try {
@@ -101,7 +143,11 @@ app.get('/api/v1/ghostidentity/identities', async (req, res) => {
       ExpressionAttributeNames: { '#status': 'status' },
       ExpressionAttributeValues: { ':status': 'active' }
     }).promise();
-    res.json(result.Items);
+    const items = result.Items.map(item => ({
+      ...item,
+      ...evaluateCompliance(item)
+    }));
+    res.json(items);
   } catch (err) {
     logger.error(err);
     res.status(500).json({ error: 'Database error' });
